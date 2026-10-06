@@ -37,13 +37,13 @@ An Umbraco package that helps content editors and administrators identify and cl
 Version 17 of this package supports Umbraco version 17. The package is only available via [**NuGet**](https://www.nuget.org/packages/Limbo.Umbraco.UnusedMedia). To install the package, you can use either the .NET CLI:
 
 ```
-dotnet add package Limbo.Umbraco.UnusedMedia --version 17.0.0-alpha001
+dotnet add package Limbo.Umbraco.UnusedMedia --version 17.0.0-alpha002
 ```
 
 or the NuGet Package Manager:
 
 ```
-Install-Package Limbo.Umbraco.UnusedMedia -Version 17.0.0-alpha001
+Install-Package Limbo.Umbraco.UnusedMedia -Version 17.0.0-alpha002
 ```
 
 ### Other versions of Umbraco
