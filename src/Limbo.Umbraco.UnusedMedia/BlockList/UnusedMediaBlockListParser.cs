@@ -1,5 +1,4 @@
-// [CHANGE: Umbraco 17 upgrade - System.Text.Json + Umbraco 14 block list format] Related: see documentation/UMBRACO-17-UPGRADE.md for the full list of changed files.
-
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Limbo.Umbraco.UnusedMedia.Json;
 using Limbo.Umbraco.UnusedMedia.Models.BlockList;
@@ -8,11 +7,8 @@ namespace Limbo.Umbraco.UnusedMedia.BlockList;
 
 /// <summary>
 /// Parser for the raw JSON value of a block list property.
-///
-/// The format changed in Umbraco 14: layout items reference <c>contentKey</c>/<c>settingsKey</c> instead of
-/// <c>contentUdi</c>/<c>settingsUdi</c>, entries in <c>contentData</c>/<c>settingsData</c> are identified by
-/// <c>key</c> instead of <c>udi</c>, and their property values live in a <c>values</c> array instead of being
-/// flattened onto the entry. Nested block values are now nested JSON objects rather than JSON encoded strings.
+/// Supports both the legacy UDI-based format used prior to Umbraco 14
+/// and the modern key-based format introduced in Umbraco 14.
 /// </summary>
 public class UnusedMediaBlockListParser {
 
@@ -24,6 +20,8 @@ public class UnusedMediaBlockListParser {
     public virtual UnusedMediaBlockListModel ParseBlockList(JsonObject json) {
 
         JsonObject layoutJson = json["layout"] as JsonObject ?? throw new JsonParseException("Block list value doesn't have a 'layout' object.");
+
+        UnusedMediaBlockListFormat format = DetectFormat(json);
 
         UnusedMediaBlockListLayout layout = ParseBlockListLayout(layoutJson);
 
@@ -40,8 +38,7 @@ public class UnusedMediaBlockListParser {
 
         foreach (UnusedMediaBlockListLayoutItem item in layout.Items) {
 
-            // A layout item referencing content that isn't in "contentData" means the value is corrupt. Skip the
-            // block rather than failing the entire scan - a single bad property shouldn't hide every unused media.
+            // Skip blocks referencing content that isn't present in the contentData array.
             if (!contentDataLookup.TryGetValue(item.ContentKey, out UnusedMediaBlockListContentData? content)) continue;
 
             UnusedMediaBlockListContentData? settings = null;
@@ -51,7 +48,7 @@ public class UnusedMediaBlockListParser {
 
         }
 
-        return new UnusedMediaBlockListModel(layout, contentData, settingsData, blocks, json);
+        return new UnusedMediaBlockListModel(format, layout, contentData, settingsData, blocks, json);
 
     }
 
@@ -67,44 +64,199 @@ public class UnusedMediaBlockListParser {
     /// Parses a single item of the <c>Umbraco.BlockList</c> layout array.
     /// </summary>
     public virtual UnusedMediaBlockListLayoutItem ParseBlockListLayoutItem(JsonObject json) {
-        Guid contentKey = json.GetRequiredGuid("contentKey");
-        Guid? settingsKey = json.GetGuid("settingsKey");
+
+        Guid contentKey = json.GetGuid("contentKey")
+                          ?? GetUdiKey(json, "contentUdi")
+                          ?? throw new JsonParseException("Block list layout item doesn't have a valid 'contentKey' or 'contentUdi'.");
+
+        Guid? settingsKey = json.GetGuid("settingsKey") ?? GetUdiKey(json, "settingsUdi");
+
         return new UnusedMediaBlockListLayoutItem(contentKey, settingsKey);
+
     }
 
     /// <summary>
     /// Parses a single entry of the <c>contentData</c> or <c>settingsData</c> array.
     /// </summary>
+    /// <param name="json">The JSON object representing the entry.</param>
+    /// <returns>An instance of <see cref="UnusedMediaBlockListContentData"/>.</returns>
     public virtual UnusedMediaBlockListContentData ParseBlockListContentData(JsonObject json) {
 
         Guid contentTypeKey = json.GetRequiredGuid("contentTypeKey");
-        Guid key = json.GetRequiredGuid("key");
 
-        Dictionary<string, object?> properties = [];
-        Dictionary<string, string?> editorAliases = [];
+        List<UnusedMediaBlockListProperty> properties = [];
 
-        foreach (JsonNode? item in json.GetArray("values") ?? []) {
+        if (IsModernContentData(json)) {
 
-            if (item is not JsonObject value) continue;
+            Guid key = json.GetRequiredGuid("key");
 
-            string? alias = value.GetString("alias");
-            if (string.IsNullOrWhiteSpace(alias)) continue;
+            foreach (JsonNode? item in json.GetArray("values") ?? []) {
 
-            editorAliases[alias] = value.GetString("editorAlias");
+                if (item is not JsonObject value) continue;
 
-            JsonNode? node = value["value"];
+                UnusedMediaBlockListProperty? property = ParseBlockListProperty(value);
+                if (property is not null) properties.Add(property);
 
-            // A nested block list is now a nested JSON object rather than a JSON encoded string
-            if (node is JsonObject nested && nested["layout"] is JsonObject nestedLayout && nestedLayout.ContainsKey("Umbraco.BlockList")) {
-                properties[alias] = ParseBlockList(nested);
-                continue;
             }
 
-            properties[alias] = node;
+            return new UnusedMediaBlockListContentData(contentTypeKey, key, properties);
+
+        } else {
+
+            Guid key = GetUdiKey(json, "udi") ?? throw new JsonParseException("Block list content data doesn't have a valid 'udi'.");
+
+            foreach ((string alias, JsonNode? value) in json) {
+
+                // Skip properties describing the block itself.
+                if (alias is "contentTypeKey" or "udi") continue;
+
+                properties.Add(new UnusedMediaBlockListProperty(alias, ParsePropertyValue(value)));
+
+            }
+
+            return new UnusedMediaBlockListContentData(contentTypeKey, key, properties);
 
         }
 
-        return new UnusedMediaBlockListContentData(contentTypeKey, key, properties, editorAliases);
+    }
+
+    /// <summary>
+    /// Parses a single entry of the <c>values</c> array of a block list content or settings entry.
+    /// </summary>
+    /// <param name="json">The JSON object representing the property value.</param>
+    /// <returns>An instance of <see cref="UnusedMediaBlockListProperty"/> if successful; otherwise, <see langword="null"/>.</returns>
+    public virtual UnusedMediaBlockListProperty? ParseBlockListProperty(JsonObject json) {
+
+        string? alias = json.GetString("alias");
+        if (string.IsNullOrWhiteSpace(alias)) return null;
+
+        string? editorAlias = json.GetString("editorAlias");
+        string? culture = json.GetString("culture");
+        string? segment = json.GetString("segment");
+
+        object? value = ParsePropertyValue(json["value"]);
+
+        return new UnusedMediaBlockListProperty(editorAlias, culture, segment, alias, value);
+
+    }
+
+    /// <summary>
+    /// Parses the specified property <paramref name="value"/>, including nested block lists
+    /// represented either as JSON objects or JSON encoded strings.
+    /// </summary>
+    /// <param name="value">The raw JSON value of the property.</param>
+    /// <returns>The parsed block list model, or the original property value.</returns>
+    protected virtual object? ParsePropertyValue(JsonNode? value) {
+
+        // The modern format represents nested block lists as JSON objects.
+        if (value is JsonObject obj && IsBlockList(obj)) return ParseBlockList(obj);
+
+        // The legacy format represents nested block lists as JSON encoded strings.
+        if (value is JsonValue jsonValue && jsonValue.TryGetValue(out string? str) && !string.IsNullOrWhiteSpace(str) && str.TrimStart().StartsWith('{')) {
+
+            JsonNode? parsed;
+
+            try {
+                parsed = JsonNode.Parse(str);
+            } catch (JsonException) {
+                return value;
+            }
+
+            if (parsed is JsonObject nested && IsBlockList(nested)) return ParseBlockList(nested);
+
+        }
+
+        return value;
+
+    }
+
+    /// <summary>
+    /// Gets whether the specified JSON object represents a block list value.
+    /// </summary>
+    /// <param name="json">The JSON object to examine.</param>
+    /// <returns><see langword="true"/> if the object represents a block list; otherwise, <see langword="false"/>.</returns>
+    protected virtual bool IsBlockList(JsonObject json) {
+        return json["layout"] is JsonObject layout && layout["Umbraco.BlockList"] is JsonArray;
+    }
+
+    /// <summary>
+    /// Gets whether the specified content data entry uses the modern block list format.
+    /// </summary>
+    /// <param name="json">The JSON object representing the content data entry.</param>
+    /// <returns><see langword="true"/> if the entry uses the modern format; otherwise, <see langword="false"/>.</returns>
+    protected virtual bool IsModernContentData(JsonObject json) {
+        return json.GetGuid("key") is not null && json["values"] is JsonArray;
+    }
+
+    /// <summary>
+    /// Gets the GUID key from the UDI stored in the specified property.
+    /// </summary>
+    /// <param name="json">The JSON object containing the UDI.</param>
+    /// <param name="alias">The name of the property containing the UDI.</param>
+    /// <returns>The GUID key, or <see langword="null"/> if the property doesn't contain a valid element UDI.</returns>
+    protected virtual Guid? GetUdiKey(JsonObject json, string alias) {
+
+        const string prefix = "umb://element/";
+
+        string? udi = json.GetString(alias);
+
+        if (string.IsNullOrWhiteSpace(udi)) return null;
+        if (!udi.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+
+        return Guid.TryParse(udi.AsSpan(prefix.Length), out Guid key) ? key : null;
+
+    }
+
+    /// <summary>
+    /// Detects the JSON format used by the specified block list value.
+    /// </summary>
+    /// <param name="json">The raw JSON value of the block list property.</param>
+    /// <returns>The detected block list format.</returns>
+    public virtual UnusedMediaBlockListFormat DetectFormat(JsonObject json) {
+
+        bool legacy = false;
+        bool modern = false;
+
+        if (json["layout"] is JsonObject layout && layout["Umbraco.BlockList"] is JsonArray items) {
+
+            foreach (JsonNode? item in items) {
+
+                if (item is not JsonObject obj) continue;
+
+                if (obj.GetGuid("contentKey") is not null) {
+                    modern = true;
+                } else if (GetUdiKey(obj, "contentUdi") is not null) {
+                    legacy = true;
+                }
+
+            }
+
+        }
+
+        foreach (string alias in new[] { "contentData", "settingsData" }) {
+
+            if (json[alias] is not JsonArray entries) continue;
+
+            foreach (JsonNode? entry in entries) {
+
+                if (entry is not JsonObject obj) continue;
+
+                if (IsModernContentData(obj)) {
+                    modern = true;
+                } else if (GetUdiKey(obj, "udi") is not null) {
+                    legacy = true;
+                }
+
+            }
+
+        }
+
+        return (legacy, modern) switch {
+            (true, true) => UnusedMediaBlockListFormat.Mixed,
+            (true, false) => UnusedMediaBlockListFormat.Legacy,
+            (false, true) => UnusedMediaBlockListFormat.Modern,
+            _ => UnusedMediaBlockListFormat.Unknown
+        };
 
     }
 

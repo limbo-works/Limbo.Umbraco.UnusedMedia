@@ -37,6 +37,7 @@ public class UnusedMediaComposer : IComposer {
         builder.Services.AddSingleton<UnusedMediaBackOfficeHelper>();
         builder.Services.AddSingleton<UnusedMediaBackOfficeHelperDependencies>();
         builder.Services.AddSingleton<UnusedMediaBlockListParser>();
+        builder.Services.AddSingleton<UnusedMediaBlockListSerializer>();
 
         // Configure the package for Swagger/OpenAPI
         builder.Services.ConfigureOptions<UnusedMediaSwaggerGenOptions>();

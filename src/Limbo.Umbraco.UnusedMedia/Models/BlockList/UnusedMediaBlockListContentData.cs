@@ -1,16 +1,9 @@
-// [CHANGE: Umbraco 17 upgrade - block content data is keyed by GUID and holds a "values" array as of Umbraco 14] Related: see documentation/UMBRACO-17-UPGRADE.md for the full list of changed files.
-
 using System.Diagnostics.CodeAnalysis;
-using Skybrud.Essentials.Strings;
 
 namespace Limbo.Umbraco.UnusedMedia.Models.BlockList;
 
 /// <summary>
 /// Class representing a single entry of the <c>contentData</c> or <c>settingsData</c> array of a block list value.
-///
-/// As of Umbraco 14, entries are identified by a GUID <see cref="Key"/> rather than a UDI, and their property values
-/// live in a <c>values</c> array of <c>{ alias, culture, segment, value, editorAlias }</c> objects rather than being
-/// flattened onto the entry itself. <see cref="Properties"/> exposes those values keyed by their property alias.
 /// </summary>
 public class UnusedMediaBlockListContentData {
 
@@ -25,81 +18,117 @@ public class UnusedMediaBlockListContentData {
     public Guid Key { get; set; }
 
     /// <summary>
-    /// Gets the property values of this entry, keyed by their property alias.
+    /// Gets the property values of this entry, including any culture or segment variants.
     /// </summary>
-    public Dictionary<string, object?> Properties { get; }
+    public IReadOnlyList<UnusedMediaBlockListProperty> Properties { get; }
+
+    #region Constructors
 
     /// <summary>
-    /// Gets the property editor alias of each property value, keyed by their property alias. Umbraco 14 added the
-    /// <c>editorAlias</c> field to each entry of the <c>values</c> array, which lets subclasses decide how to
-    /// interpret a value without having to look up the element type.
+    /// Initializes a new instance with the specified content type key, key and properties.
     /// </summary>
-    public Dictionary<string, string?> EditorAliases { get; }
-
-    public UnusedMediaBlockListContentData(Guid contentTypeKey, Guid key, Dictionary<string, object?> properties)
-        : this(contentTypeKey, key, properties, []) { }
-
-    public UnusedMediaBlockListContentData(Guid contentTypeKey, Guid key, Dictionary<string, object?> properties, Dictionary<string, string?> editorAliases) {
+    /// <param name="contentTypeKey">The key of the element type.</param>
+    /// <param name="key">The key of the entry.</param>
+    /// <param name="properties">The property values of the entry.</param>
+    public UnusedMediaBlockListContentData(Guid contentTypeKey, Guid key, IReadOnlyList<UnusedMediaBlockListProperty> properties) {
         ContentTypeKey = contentTypeKey;
         Key = key;
         Properties = properties;
-        EditorAliases = editorAliases;
     }
+
+    #endregion
 
     #region Member methods
 
     /// <summary>
-    /// Returns the property editor alias of the property with the specified alias, or <see langword="null"/> if the property doesn't exist.
+    /// Returns the property with the specified alias, culture and segment.
     /// </summary>
     /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
+    /// <returns>An instance of <see cref="UnusedMediaBlockListProperty"/> if found; otherwise, <see langword="null"/>.</returns>
+    public UnusedMediaBlockListProperty? GetProperty(string propertyAlias, string? culture = null, string? segment = null) {
+        return Properties.FirstOrDefault(x => x.Alias == propertyAlias && x.Culture == culture && x.Segment == segment);
+    }
+
+    /// <summary>
+    /// Returns all property values with the specified alias, regardless of their culture or segment.
+    /// </summary>
+    /// <param name="propertyAlias">The alias of the property.</param>
+    /// <returns>A collection of matching property values.</returns>
+    public IEnumerable<UnusedMediaBlockListProperty> GetProperties(string propertyAlias) {
+        return Properties.Where(x => x.Alias == propertyAlias);
+    }
+
+    /// <summary>
+    /// Attempts to get the property with the specified alias, culture and segment.
+    /// </summary>
+    /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="result">When this method returns, holds the matching property if successful; otherwise, <see langword="null"/>.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
+    /// <returns><see langword="true"/> if successful; otherwise, <see langword="false"/>.</returns>
+    public bool TryGetProperty(string propertyAlias, [NotNullWhen(true)] out UnusedMediaBlockListProperty? result, string? culture = null, string? segment = null) {
+        result = GetProperty(propertyAlias, culture, segment);
+        return result is not null;
+    }
+
+    /// <summary>
+    /// Returns the property editor alias of the specified property.
+    /// </summary>
+    /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
     /// <returns>The property editor alias if successful; otherwise, <see langword="null"/>.</returns>
-    public string? GetEditorAlias(string propertyAlias) {
-        return EditorAliases.GetValueOrDefault(propertyAlias);
+    public string? GetEditorAlias(string propertyAlias, string? culture = null, string? segment = null) {
+        return GetProperty(propertyAlias, culture, segment)?.EditorAlias;
     }
 
     /// <summary>
-    /// Returns the value of the property with the specified alias as a boolean. If the property doesn't exist, has no value, or cannot be parsed as a boolean, this method returns <see langword="false"/>.
+    /// Returns the value of the specified property as a boolean.
     /// </summary>
     /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
     /// <returns>The boolean value if successful; otherwise, <see langword="false"/>.</returns>
-    public bool GetBoolean(string propertyAlias) {
-        if (!Properties.TryGetValue(propertyAlias, out object? value)) return false;
-        return value is true || StringUtils.ParseBoolean(value?.ToString());
+    public bool GetBoolean(string propertyAlias, string? culture = null, string? segment = null) {
+        return GetProperty(propertyAlias, culture, segment)?.GetBoolean() ?? false;
     }
 
     /// <summary>
-    /// Returns the value of the property with the specified alias as a string, or <see langword="null"/> if the property doesn't exist or has no value.
+    /// Returns the value of the specified property as a string.
     /// </summary>
     /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
     /// <returns>A string value if successful; otherwise, <see langword="null"/>.</returns>
-    public string? GetString(string propertyAlias) {
-        return !Properties.TryGetValue(propertyAlias, out object? value) ? null : value?.ToString();
+    public string? GetString(string propertyAlias, string? culture = null, string? segment = null) {
+        return GetProperty(propertyAlias, culture, segment)?.GetString();
     }
 
     /// <summary>
-    /// Attempts to get the value of the property with the specified alias as a boolean. Returns <c>true</c> if the property exists and can be parsed as a boolean; otherwise, <see langword="false"/>. The value is returned via the <paramref name="result"/> out parameter.
+    /// Attempts to get the value of the specified property as a boolean.
     /// </summary>
     /// <param name="propertyAlias">The alias of the property.</param>
     /// <param name="result">When this method returns, holds the boolean value if successful; otherwise, <see langword="false"/>.</param>
-    /// <returns>A boolean value indicating whether the operation was successful.</returns>
-    public bool TryGetBoolean(string propertyAlias, out bool result) {
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
+    /// <returns><see langword="true"/> if successful; otherwise, <see langword="false"/>.</returns>
+    public bool TryGetBoolean(string propertyAlias, out bool result, string? culture = null, string? segment = null) {
         result = false;
-        if (!Properties.TryGetValue(propertyAlias, out object? value)) return false;
-        if (value is bool b) {
-            result = b;
-            return true;
-        }
-        return StringUtils.TryParseBoolean(value?.ToString(), out result);
+        return TryGetProperty(propertyAlias, out UnusedMediaBlockListProperty? property, culture, segment) && property.TryGetBoolean(out result);
     }
 
     /// <summary>
-    /// Attempts to get the value of the property with the specified alias as a string. Returns <c>true</c> if the property exists and has a value that can be returned as a string; otherwise, <see langword="false"/>. The value is returned via the <paramref name="result"/> out parameter.
+    /// Attempts to get the value of the specified property as a string.
     /// </summary>
-    /// <param name="propertyAlias"></param>
-    /// <param name="result">When this method returns, holds the boolean value if successful; otherwise, <see langword="false"/>.</param>
-    /// <returns>A boolean value indicating whether the operation was successful.</returns>
-    public bool TryGetString(string propertyAlias, [NotNullWhen(true)] out string? result) {
-        result = GetString(propertyAlias);
+    /// <param name="propertyAlias">The alias of the property.</param>
+    /// <param name="result">When this method returns, holds the string value if successful; otherwise, <see langword="null"/>.</param>
+    /// <param name="culture">The culture of the property value.</param>
+    /// <param name="segment">The segment of the property value.</param>
+    /// <returns><see langword="true"/> if successful; otherwise, <see langword="false"/>.</returns>
+    public bool TryGetString(string propertyAlias, [NotNullWhen(true)] out string? result, string? culture = null, string? segment = null) {
+        result = GetString(propertyAlias, culture, segment);
         return result is not null;
     }
 
